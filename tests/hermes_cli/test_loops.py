@@ -680,3 +680,41 @@ class TestListMetaPrefix:
 
         db = SessionDB()
         assert db.list_meta_prefix("") == []
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Stuck-tick signal (sys-kb5jmq)
+# ──────────────────────────────────────────────────────────────────────
+
+
+class TestStuckSignal:
+    def _fired(self, hermes_home, session_id):
+        from hermes_cli.loops import LoopManager
+
+        mgr = LoopManager(session_id=session_id)
+        state = mgr.set("poll the build", interval_seconds=300)
+        state.next_due_at = time.time() - 1
+        assert mgr.fire_tick() is not None
+        return mgr
+
+    def test_stuck_after_k_cadences_without_reply(self, hermes_home):
+        from hermes_cli.loops import STUCK_AFTER_MULTIPLIER, LoopManager
+
+        mgr = self._fired(hermes_home, "stuck-1")
+        # Age the in-flight tick past K * max(current_delay or interval, floor) with no complete_tick.
+        mgr.state.last_fired_at = time.time() - (STUCK_AFTER_MULTIPLIER * 300 + 60)
+        mgr._save()
+        assert mgr.state.is_stuck() is True
+        line = LoopManager(session_id="stuck-1").status_line()  # fresh load: reads persisted state
+        assert "STUCK" in line
+        assert "after wakeup #1" in line
+        assert "wakeup running" not in line
+
+    def test_fresh_in_flight_tick_not_stuck(self, hermes_home):
+        from hermes_cli.loops import LoopManager
+
+        mgr = self._fired(hermes_home, "stuck-2")
+        assert mgr.state.is_stuck() is False
+        line = mgr.status_line()
+        assert "wakeup running" in line
+        assert "STUCK" not in line

@@ -27,6 +27,11 @@ DEFAULT_MAX_TICKS = 100
 # Consecutive slash ticks that show the user nothing (unknown command, dispatch error) before
 # the loop self-pauses instead of burning the whole tick budget silently.
 SLASH_NOOP_PAUSE_AFTER = 3
+# sys-kb5jmq: a wakeup tick still awaiting a reply K full cadences after it fired is stuck —
+# the session wedged and no complete_tick/abandon_tick will ever run. Multiple of the cadence
+# (not a wall clock) because loops run from ~1m to hours. Detection lives here so CLI status,
+# gateway, and the session viewer all read the same signal.
+STUCK_AFTER_MULTIPLIER = 3
 # Self-paced mode: start at the floor, double while replies are unchanged, cap at the
 # ceiling, snap back to the floor on any change.
 DEFAULT_SELF_PACED_FLOOR_SECONDS = 60
@@ -244,6 +249,19 @@ class LoopState:
         remaining = self.next_due_at - time.time()
         return "due now" if remaining <= 0 else f"next in {format_interval(remaining)}"
 
+    def is_stuck(self) -> bool:
+        """True when the in-flight tick has run ``STUCK_AFTER_MULTIPLIER`` cadences with no reply.
+
+        The predicate lives on the state (not the viewer) because only the loop knows the
+        cadence and which tick is in flight. Self-paced loops with no live delay fall back to
+        ``interval_seconds``, then to the self-paced floor.
+        """
+        if not self.awaiting_response or self.last_fired_at <= 0:
+            return False
+        cadence = max(self.current_delay or self.interval_seconds, float(self_paced_floor_seconds()))
+        elapsed = time.time() - self.last_fired_at
+        return elapsed > STUCK_AFTER_MULTIPLIER * cadence
+
 
 _META_PREFIX = "loop:"
 
@@ -447,7 +465,13 @@ class LoopManager:
         meta = f"{s.cadence_label()}, {', '.join(caps)}"
         if s.status == "active":
             remaining = s.remaining_label()
-            tail = ", wakeup running" if s.awaiting_response else (f", {remaining}" if remaining else "")
+            if s.is_stuck():
+                elapsed = format_interval(time.time() - s.last_fired_at)
+                tail = f", STUCK: no reply {elapsed} after wakeup #{s.ticks_fired}"
+            elif s.awaiting_response:
+                tail = ", wakeup running"
+            else:
+                tail = f", {remaining}" if remaining else ""
             return f"↻ Loop (active, {meta}{tail}): {s.prompt}"
         if s.status == "paused":
             return f"⏸ Loop (paused, {meta}{_dash(s.paused_reason)}): {s.prompt}"
