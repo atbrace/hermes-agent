@@ -72,8 +72,28 @@ def _safe_parse_import_env(name: str, default: Any, converter, type_label: str):
         return default
 
 
-# Hard cap on foreground timeout; override via TERMINAL_MAX_FOREGROUND_TIMEOUT env var.
-FOREGROUND_MAX_TIMEOUT = _safe_parse_import_env("TERMINAL_MAX_FOREGROUND_TIMEOUT", 600, int, "integer")
+# Hard cap on foreground timeout; override the ceiling via TERMINAL_MAX_FOREGROUND_TIMEOUT,
+# but it is clamped under the concurrent-batch guard (agent.tool_executor): a foreground call
+# above the guard is killed by the batch with its output discarded, so it must promote instead
+# (sys-commng). Guard disabled/unresolvable -> configured ceiling stands.
+_FOREGROUND_GUARD_MARGIN_S = 30
+_CONFIGURED_FOREGROUND_MAX_TIMEOUT = _safe_parse_import_env("TERMINAL_MAX_FOREGROUND_TIMEOUT", 600, int, "integer")
+
+
+def _effective_foreground_max_timeout() -> int:
+    try:
+        from agent.tool_executor import _resolve_concurrent_tool_timeout
+        guard = _resolve_concurrent_tool_timeout()
+    except Exception:
+        return _CONFIGURED_FOREGROUND_MAX_TIMEOUT
+    if guard is None:
+        return _CONFIGURED_FOREGROUND_MAX_TIMEOUT
+    return max(1, min(_CONFIGURED_FOREGROUND_MAX_TIMEOUT, int(guard - _FOREGROUND_GUARD_MARGIN_S)))
+
+
+# ponytail: derived once at import; a guard lowered in config mid-process reopens the trap
+# until restart, which is where the schema's advertised cap is resolved anyway.
+FOREGROUND_MAX_TIMEOUT = _effective_foreground_max_timeout()
 
 # Disk usage warning threshold (in GB)
 DISK_USAGE_WARNING_THRESHOLD_GB = _safe_parse_import_env("TERMINAL_DISK_WARNING_GB", 500.0, float, "number")
