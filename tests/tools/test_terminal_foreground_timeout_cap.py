@@ -141,6 +141,39 @@ class TestForegroundTimeoutCap:
         assert call_kwargs[1]["timeout"] == FOREGROUND_MAX_TIMEOUT
         assert "error" not in result or result["error"] is None
 
+class TestConcurrentGuardPromotion:
+    """sys-commng: the advertised foreground cap must sit below the concurrent-batch guard —
+    a timeout the guard would silently kill belongs to the promotion path, not the guard."""
+
+    def test_500s_foreground_is_promoted_below_the_concurrent_guard(self, tmp_path, monkeypatch):
+        """With the default guard (420s), timeout=500 must promote to background — running it
+        in the foreground only ever bought the guard killing the call at 420s and discarding
+        whatever it had collected (4+ trap hits in one day on 2026-11-29)."""
+        import time
+        import pytest
+        from tools.terminal_tool import terminal_tool, FOREGROUND_MAX_TIMEOUT
+        from agent.tool_executor import _resolve_concurrent_tool_timeout
+
+        guard = _resolve_concurrent_tool_timeout()
+        if guard is None or guard != 420.0:
+            pytest.skip("default 420s concurrent guard not in effect on this host")
+        assert FOREGROUND_MAX_TIMEOUT < guard
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hh"))
+        marker = tmp_path / "ran"
+        with patch("tools.terminal_tool._get_env_config", return_value=_make_env_config(cwd=str(tmp_path))), \
+             patch("tools.terminal_tool._start_cleanup_thread"), \
+             patch("tools.terminal_tool._check_all_guards", return_value={"approved": True}):
+            result = json.loads(terminal_tool(command=f"echo x >> {marker}", timeout=500))
+
+        assert result.get("error") is None
+        assert result["output"] == "Background process started" and result["session_id"].startswith("proc_")
+        assert "500" in result["promoted_from_foreground"]
+        deadline = time.time() + 10
+        while not marker.exists() and time.time() < deadline:
+            time.sleep(0.05)
+        assert marker.read_text(encoding="utf-8-sig").count("x") == 1  # ran once, in the background, not guard-killed
+
+
 class TestPromotionKeepsTheDetachmentGuard:
     def test_over_cap_timeout_with_shell_backgrounding_is_still_refused(self):
         """Independent-review witness: a promoted `cmd &` started a tracked shell that exited at once
