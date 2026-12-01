@@ -249,7 +249,7 @@ class LoopState:
         remaining = self.next_due_at - time.time()
         return "due now" if remaining <= 0 else f"next in {format_interval(remaining)}"
 
-    def is_stuck(self, now: Optional[float] = None) -> bool:
+    def is_stuck(self) -> bool:
         """True when the in-flight tick has run ``STUCK_AFTER_MULTIPLIER`` cadences with no reply.
 
         The predicate lives on the state (not the viewer) because only the loop knows the
@@ -259,7 +259,7 @@ class LoopState:
         if not self.awaiting_response or self.last_fired_at <= 0:
             return False
         cadence = max(self.current_delay or self.interval_seconds, float(self_paced_floor_seconds()))
-        elapsed = (time.time() if now is None else now) - self.last_fired_at
+        elapsed = time.time() - self.last_fired_at
         return elapsed > STUCK_AFTER_MULTIPLIER * cadence
 
 
